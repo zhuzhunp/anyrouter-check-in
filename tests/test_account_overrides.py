@@ -41,7 +41,8 @@ def test_only_selected_account_receives_new_credentials(monkeypatch, base_accoun
 	[
 		[],
 		{'0': {'email': 'x', 'password': 'secret-value'}},
-		{'3': {'email': 'x', 'password': 'secret-value'}},
+		{'4': {'email': 'x', 'password': 'secret-value'}},
+		{'abc': {'email': 'x', 'password': 'secret-value'}},
 		{'02': {'email': 'x', 'password': 'secret-value'}},
 		{'2': {'email': 'x'}},
 		{'2': {'email': 'x', 'password': ''}},
@@ -61,3 +62,25 @@ def test_no_overrides_preserves_existing_accounts(base_accounts):
 	assert accounts is not None
 	assert accounts[0].has_login_credentials()
 	assert not accounts[1].has_login_credentials()
+
+
+def test_appended_accounts_are_sorted_without_replacing_existing_accounts(monkeypatch, base_accounts):
+	monkeypatch.setenv(
+		'ANYROUTER_ACCOUNT_OVERRIDES',
+		json.dumps(
+			{
+				'4': {'name': 'fourth', 'email': 'fourth@example.com', 'password': 'fourth-password'},
+				'2': {'email': 'updated@example.com', 'password': 'updated-password'},
+				'3': {'name': 'third', 'email': 'third@example.com', 'password': 'third-password'},
+			}
+		),
+	)
+	accounts = load_accounts_config()
+	assert accounts is not None
+	assert len(accounts) == 4
+	assert accounts[0].email == 'first@example.com'
+	assert accounts[1].email == 'updated@example.com'
+	assert accounts[2].email == 'third@example.com'
+	assert accounts[3].email == 'fourth@example.com'
+	assert accounts[2].provider == 'anyrouter'
+	assert accounts[3].has_login_credentials()
