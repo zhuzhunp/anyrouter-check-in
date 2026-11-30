@@ -5,7 +5,7 @@
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Literal
 
 
@@ -86,7 +86,7 @@ class AppConfig:
 				name='anyrouter',
 				domain='https://anyrouter.top',
 				login_path='/login',
-				sign_in_path='/api/user/sign_in',
+				sign_in_path='/api/user/checkin',
 				user_info_path='/api/user/self',
 				api_user_key='new-api-user',
 				bypass_method='waf_cookies',
@@ -155,6 +155,7 @@ class AccountConfig:
 	name: str | None = None
 	email: str | None = None
 	password: str | None = None
+	access_token: str | None = field(default=None, repr=False)
 
 	@classmethod
 	def from_dict(cls, data: dict, index: int) -> 'AccountConfig':
@@ -169,6 +170,7 @@ class AccountConfig:
 			name=name if name else None,
 			email=data.get('email'),
 			password=data.get('password'),
+			access_token=data.get('access_token'),
 		)
 
 	def has_login_credentials(self) -> bool:
@@ -205,19 +207,29 @@ def load_accounts_config() -> list[AccountConfig] | None:
 				print(f'ERROR: Account {i + 1} configuration format is incorrect')
 				return None
 
-			if 'api_user' not in account_dict:
+			access_token = account_dict.get('access_token')
+			if access_token is not None:
+				if (
+					not isinstance(access_token, str)
+					or not access_token.strip()
+					or any(c in access_token for c in '\r\n')
+				):
+					print(f'ERROR: Account {i + 1} access_token must be a non-empty single-line string')
+					return None
+
+			if 'api_user' not in account_dict and not access_token:
 				has_login = account_dict.get('email') and account_dict.get('password')
 				if not has_login:
 					print(
-						f'ERROR: Account {i + 1} missing required field (api_user) - only email+password login can omit it'
+						f'ERROR: Account {i + 1} missing required field (api_user) - email+password or access_token login can omit it'
 					)
 					return None
 
 			has_cookies = 'cookies' in account_dict and account_dict['cookies']
 			has_login = account_dict.get('email') and account_dict.get('password')
 
-			if not has_cookies and not has_login:
-				print(f'ERROR: Account {i + 1} must have either cookies or email+password')
+			if not has_cookies and not has_login and not access_token:
+				print(f'ERROR: Account {i + 1} must have cookies, email+password, or access_token')
 				return None
 
 			if 'name' in account_dict and not account_dict['name']:

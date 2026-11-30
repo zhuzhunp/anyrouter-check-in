@@ -6,10 +6,11 @@ import asyncio
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from utils.debug import debug_print, is_debug_enabled
 from utils.popups import dismiss_popups, setup_popup_guard
@@ -143,6 +144,7 @@ _OPEN_EMAIL_FORM_JS = """() => {
 class BrowserLoginResult:
 	cookies: dict[str, str]
 	api_user: str | None = None
+	access_token: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -427,7 +429,9 @@ async def wait_for_logged_in(page: Page, timeout_ms: int = SESSION_WAIT_TIMEOUT_
 	return False
 
 
-async def verify_browser_login(page: Page, console_url: str, timeout_ms: int) -> dict | None:
+async def verify_browser_login(
+	page: Page, console_url: str, timeout_ms: int, *, auth_headers: dict | None = None
+) -> dict | None:
 	"""跳转 /console 并拦截 /api/user/self，用浏览器会话确认登录用户。"""
 	verify_timeout = min(timeout_ms, SESSION_WAIT_TIMEOUT_MS)
 	captured_profile: dict | None = None
@@ -437,8 +441,18 @@ async def verify_browser_login(page: Page, console_url: str, timeout_ms: int) ->
 		nonlocal captured_profile
 		if captured_profile is not None:
 			return
+		response_url = urlsplit(response.url)
+		if (response_url.scheme, response_url.netloc) != (urlsplit(console_url).scheme, urlsplit(console_url).netloc):
+			return
+		if response_url.path != USER_SELF_API_SUFFIX:
+			return
 		profile = await _parse_user_self_response(response)
 		if profile:
+			if auth_headers is not None:
+				request_headers = await response.request.all_headers()
+				authorization = request_headers.get('authorization', '')
+				if authorization.lower().startswith('bearer '):
+					auth_headers['Authorization'] = authorization
 			captured_profile = profile
 			verified.set()
 
