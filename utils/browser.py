@@ -38,7 +38,13 @@ LOGIN_PAGE_READY_SELECTORS = (
 	'button:has(.semi-icon-mail)',
 )
 LOGIN_FORM_SELECTOR = 'form.semi-form'
-USERNAME_SELECTORS = ('#username', 'input[name="username"]', 'input[name="email"]', 'input[type="email"]')
+USERNAME_SELECTORS = (
+	'#username',
+	'input[name="username"]',
+	'input[name="email"]',
+	'input[type="email"]',
+	'input[autocomplete="username"]',
+)
 PASSWORD_SELECTORS = ('#password', 'input[name="password"]', 'input[type="password"]')  # nosec B105
 SUBMIT_SELECTORS = (
 	f'{LOGIN_FORM_SELECTOR} button[type="submit"]',
@@ -47,6 +53,8 @@ SUBMIT_SELECTORS = (
 SESSION_COOKIE_NAME = 'session'
 USER_SELF_API_SUFFIX = '/api/user/self'
 CONSOLE_PATH = '/console'
+AUTHENTICATED_PATHS = ('/console', '/dashboard', '/profile', '/wallet', '/keys', '/usage-logs', '/security')
+AUTH_BUNDLE_PATHS = {'/api/user/auth/refresh', '/api/user/login', '/api/user/login/2fa'}
 DEFAULT_SCREENSHOT_DIR = 'checkin_screenshots'
 DEFAULT_TIMEOUT_MS = 60_000
 _pending_notify_screenshots: list[Path] = []
@@ -395,20 +403,70 @@ async def _parse_user_self_response(response) -> dict | None:
 	return _extract_user_profile(payload)
 
 
-async def is_logged_in(page: Page) -> bool:
-	"""快速判断：是否在 /console，或仍停留在登录页。"""
-	url = page.url.lower()
-	if CONSOLE_PATH in url:
-		return True
-	if '/login' in url or '/signin' in url or '/sign-in' in url:
-		return False
+class BrowserAuthCapture:
+	"""从页面初始加载开始观察服务器认证响应；不读取前端内存或持久化令牌。"""
 
-	try:
-		if await page.locator('.semi-card button:has(.semi-icon-mail)').first.is_visible():
-			return False
-	except Exception:  # nosec B110
-		pass
-	return False
+	def __init__(self, page: Page, origin_url: str):
+		self.page = page
+		url = urlsplit(origin_url)
+		self.origin = (url.scheme, url.netloc)
+		self.profile: dict | None = None
+		self.access_token: str | None = None
+		self.verified = asyncio.Event()
+		self.started = False
+
+	def start(self):
+		if not self.started:
+			self.page.on('response', self.on_response)
+			self.started = True
+
+	def stop(self):
+		if self.started:
+			self.page.remove_listener('response', self.on_response)
+			self.started = False
+
+	async def on_response(self, response):
+		url = urlsplit(response.url)
+		if (url.scheme, url.netloc) != self.origin or response.status != 200:
+			return
+		if url.path not in AUTH_BUNDLE_PATHS and url.path != USER_SELF_API_SUFFIX:
+			return
+		try:
+			payload = await response.json()
+			if not isinstance(payload, dict) or payload.get('success') is not True:
+				return
+			if url.path in AUTH_BUNDLE_PATHS:
+				data = payload.get('data')
+				if not isinstance(data, dict):
+					return
+				profile, token = data.get('user'), data.get('access_token')
+				if (
+					not isinstance(profile, dict)
+					or not profile.get('id')
+					or not isinstance(token, str)
+					or not token.strip()
+				):
+					return
+				self.profile, self.access_token = profile, token
+			else:
+				profile = _extract_user_profile(payload)
+				if not profile:
+					return
+				headers = await response.request.all_headers()
+				authorization = headers.get('authorization', '')
+				self.profile = profile
+				if authorization.lower().startswith('bearer '):
+					self.access_token = authorization[7:].strip()
+			self.verified.set()
+		except Exception:  # nosec B110
+			# WAF HTML、取消中的请求等不能作为认证成功证据。
+			return
+
+
+async def is_logged_in(page: Page) -> bool:
+	"""路径只用于选择登录流程；最终认证必须由服务器响应确认。"""
+	path = urlsplit(page.url).path.rstrip('/').lower()
+	return any(path == prefix or path.startswith(prefix + '/') for prefix in AUTHENTICATED_PATHS)
 
 
 async def wait_for_session_cookie(page: Page, timeout_ms: int = SESSION_WAIT_TIMEOUT_MS) -> bool:
@@ -430,64 +488,39 @@ async def wait_for_logged_in(page: Page, timeout_ms: int = SESSION_WAIT_TIMEOUT_
 
 
 async def verify_browser_login(
-	page: Page, console_url: str, timeout_ms: int, *, auth_headers: dict | None = None
+	page: Page,
+	console_url: str,
+	timeout_ms: int,
+	*,
+	auth_headers: dict | None = None,
+	auth_capture: BrowserAuthCapture | None = None,
 ) -> dict | None:
-	"""跳转 /console 并拦截 /api/user/self，用浏览器会话确认登录用户。"""
-	verify_timeout = min(timeout_ms, SESSION_WAIT_TIMEOUT_MS)
-	captured_profile: dict | None = None
-	verified = asyncio.Event()
-
-	async def on_response(response) -> None:
-		nonlocal captured_profile
-		if captured_profile is not None:
-			return
-		response_url = urlsplit(response.url)
-		if (response_url.scheme, response_url.netloc) != (urlsplit(console_url).scheme, urlsplit(console_url).netloc):
-			return
-		if response_url.path != USER_SELF_API_SUFFIX:
-			return
-		profile = await _parse_user_self_response(response)
-		if profile:
-			if auth_headers is not None:
-				request_headers = await response.request.all_headers()
-				authorization = request_headers.get('authorization', '')
-				if authorization.lower().startswith('bearer '):
-					auth_headers['Authorization'] = authorization
-			captured_profile = profile
-			verified.set()
-
-	page.on('response', on_response)
+	"""验证本次页面会话的认证包，兼容旧版 /api/user/self 响应。"""
+	capture = auth_capture or BrowserAuthCapture(page, console_url)
+	owned_capture = auth_capture is None
+	if owned_capture:
+		capture.start()
 	try:
-		print(f'[INFO] Verifying login via {console_url} and {USER_SELF_API_SUFFIX}')
-		await page.goto(console_url, wait_until='load', timeout=min(timeout_ms, 60_000))
-		try:
-			await page.wait_for_load_state('networkidle', timeout=20_000)
-		except Exception:  # nosec B110
-			pass
-
-		if captured_profile is None:
-			try:
-				await asyncio.wait_for(verified.wait(), timeout=verify_timeout / 1000)
-			except TimeoutError:
-				pass
+		if capture.profile is None:
+			print(f'[INFO] Verifying browser login via {console_url}')
+			await page.goto(console_url, wait_until='load', timeout=min(timeout_ms, 60_000))
+			if capture.profile is None:
+				try:
+					await asyncio.wait_for(
+						capture.verified.wait(), timeout=min(timeout_ms, SESSION_WAIT_TIMEOUT_MS) / 1000
+					)
+				except TimeoutError:
+					pass
+		if capture.profile:
+			if auth_headers is not None and capture.access_token:
+				auth_headers['Authorization'] = f'Bearer {capture.access_token}'
+			print('[INFO] Login verified from server authentication response')
+			return capture.profile
+		print('[WARN] Login verification failed - no successful server authentication response')
+		return None
 	finally:
-		page.remove_listener('response', on_response)
-
-	if captured_profile:
-		if is_debug_enabled():
-			user_id = captured_profile.get('id')
-			username = captured_profile.get('username', '')
-			print(f'[INFO] Login verified via {USER_SELF_API_SUFFIX}: id={user_id}, username={username}')
-		else:
-			print('[INFO] Login verified')
-		return captured_profile
-
-	if CONSOLE_PATH in page.url.lower():
-		print(f'[WARN] Reached {CONSOLE_PATH} but {USER_SELF_API_SUFFIX} returned no user profile')
-	else:
-		debug_print(f'[WARN] Login verification failed: current URL={page.url}')
-		print('[WARN] Login verification failed')
-	return None
+		if owned_capture:
+			capture.stop()
 
 
 async def wait_for_waf_ready(page: Page, timeout_ms: int = WAF_READY_TIMEOUT_MS) -> None:
