@@ -204,6 +204,39 @@ def load_accounts_config() -> list[AccountConfig] | None:
 			print('ERROR: Account configuration must use array format [{}]')
 			return None
 
+		# GitHub Secrets 不可读取；允许单独更新指定账号的登录凭据。
+		try:
+			overrides = json.loads(os.getenv('ANYROUTER_ACCOUNT_OVERRIDES', '') or '{}')
+		except json.JSONDecodeError:
+			print('ERROR: ANYROUTER_ACCOUNT_OVERRIDES must be a JSON object keyed by account number')
+			return None
+		if not isinstance(overrides, dict):
+			print('ERROR: ANYROUTER_ACCOUNT_OVERRIDES must be a JSON object')
+			return None
+		for number, credentials in overrides.items():
+			if number not in {str(i + 1) for i in range(len(accounts_data))}:
+				print('ERROR: Account override refers to an unknown account number')
+				return None
+			if (
+				not isinstance(credentials, dict)
+				or set(credentials) - {'email', 'password', 'name'}
+				or any(
+					not isinstance(credentials.get(key), str) or not credentials[key].strip()
+					for key in ('email', 'password')
+				)
+				or (
+					'name' in credentials
+					and (not isinstance(credentials['name'], str) or not credentials['name'].strip())
+				)
+			):
+				print('ERROR: Account override requires email and password, with an optional non-empty name')
+				return None
+			index = int(number) - 1
+			if not isinstance(accounts_data[index], dict):
+				print('ERROR: Cannot override an invalid account configuration')
+				return None
+			accounts_data[index] = {**accounts_data[index], **credentials}
+
 		accounts = []
 		for i, account_dict in enumerate(accounts_data):
 			if not isinstance(account_dict, dict):
