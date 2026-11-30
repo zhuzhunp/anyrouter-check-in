@@ -217,7 +217,6 @@ async def login_with_credentials(
 			debug_print(f'[INFO] {account_name}: Current URL: {page.url}')
 			debug_print(f'[INFO] {account_name}: Got cookies: {cookie_names}')
 			await save_login_screenshot(page, provider_name, account_name, 'not-authenticated')
-			await context.close()
 			return None
 
 		cookies = await context.cookies()
@@ -230,7 +229,6 @@ async def login_with_credentials(
 		if is_debug_enabled() and api_user:
 			success_msg += f', api_user={api_user}'
 		print(success_msg)
-		await context.close()
 		return BrowserLoginResult(
 			cookies=all_cookies, api_user=api_user, access_token=auth_headers.get('Authorization')
 		)
@@ -239,11 +237,13 @@ async def login_with_credentials(
 		print(f'[FAILED] {account_name}: Error during login: {e}')
 		if page is not None:
 			await save_login_screenshot(page, provider_name, account_name, 'login-error')
-		await context.close()
 		return None
 	finally:
-		if auth_capture is not None:
-			auth_capture.stop()
+		try:
+			if auth_capture is not None:
+				auth_capture.stop()
+		finally:
+			await context.close()
 
 
 def get_user_info(client, headers, user_info_url: str):
