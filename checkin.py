@@ -20,6 +20,7 @@ from cloakbrowser import launch_async
 from dotenv import load_dotenv
 
 from utils.browser import (
+	BrowserAuthCapture,
 	BrowserLoginResult,
 	has_session_cookie,
 	is_logged_in,
@@ -175,8 +176,11 @@ async def login_with_credentials(
 		return None
 
 	page = None
+	auth_capture = None
 	try:
 		page = await context.new_page()
+		auth_capture = BrowserAuthCapture(page, provider_config.domain)
+		auth_capture.start()
 		await prepare_browser_page(page)
 		await navigate_login_page(
 			page,
@@ -201,13 +205,15 @@ async def login_with_credentials(
 		else:
 			print(f'[INFO] {account_name}: Browser profile already logged in')
 
-		console_url = f'{provider_config.domain}/console'
+		console_url = f'{provider_config.domain}{provider_config.logged_in_path}'
 		auth_headers: dict[str, str] = {}
-		user_profile = await verify_browser_login(page, console_url, timeout_ms, auth_headers=auth_headers)
+		user_profile = await verify_browser_login(
+			page, console_url, timeout_ms, auth_headers=auth_headers, auth_capture=auth_capture
+		)
 		if not user_profile:
 			cookies = await context.cookies()
 			cookie_names = [c.get('name') for c in cookies if c.get('name')]
-			print(f'[FAILED] {account_name}: Login failed - /api/user/self not verified')
+			print(f'[FAILED] {account_name}: Login failed - no verified server authentication response')
 			debug_print(f'[INFO] {account_name}: Current URL: {page.url}')
 			debug_print(f'[INFO] {account_name}: Got cookies: {cookie_names}')
 			await save_login_screenshot(page, provider_name, account_name, 'not-authenticated')
@@ -235,6 +241,9 @@ async def login_with_credentials(
 			await save_login_screenshot(page, provider_name, account_name, 'login-error')
 		await context.close()
 		return None
+	finally:
+		if auth_capture is not None:
+			auth_capture.stop()
 
 
 def get_user_info(client, headers, user_info_url: str):

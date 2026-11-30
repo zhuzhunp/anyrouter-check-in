@@ -81,7 +81,7 @@
 
 **字段说明**：
 
-- `email` + `password`：推荐的浏览器登录方式，登录成功后自动获取 cookies、用户标识，以及已验证 `/api/user/self` 请求中的 Bearer 令牌
+- `email` + `password`：推荐的浏览器登录方式，登录成功后自动获取 cookies、用户标识，以及服务器登录/刷新认证响应中的 Bearer 令牌（兼容旧版 `/api/user/self` 请求）
 - `access_token`：可选，直接使用浏览器抓包得到的访问令牌；可带或不带 `Bearer ` 前缀，无需 `api_user`，可搭配 `cookies`。同时配置邮箱密码时优先使用本次浏览器登录认证，不回退到旧令牌
 - `cookies`：兼容旧版的 session cookies 登录方式
 - `api_user`：session cookies 登录时用于请求头的 new-api-user 参数；邮箱密码登录可省略
@@ -98,7 +98,7 @@ AnyRouter 新接口说明：
 
 - 签到使用 `POST /api/user/checkin`，不需要请求体。
 - `GET /api/user/checkin?month=YYYY-MM` 是月度记录查询，不能替代 POST 签到；签到脚本无需固定月份。
-- 新版 Bearer 认证无法仅靠旧 session cookies 和 `new-api-user` 替代。建议定时任务使用邮箱密码，让站点在浏览器内处理登录与令牌更新。
+- 新版 Bearer 认证无法仅靠旧 session cookies 和 `new-api-user` 替代。建议定时任务使用邮箱密码，让站点在浏览器内处理登录与令牌更新。新版使用 `/sign-in` 和 `/dashboard/overview`；脚本从页面初始加载开始监听 `/api/user/auth/refresh` 与登录响应，不再要求页面额外发起 `/api/user/self` 才确认登录。
 - 抓包访问令牌可能很快过期。例如 2026-11-30 提供的示例令牌有效期为 15 分钟，不能据此假设所有令牌均有相同有效期。
 - 401/403 需要重新登录获取有效认证。HTTP 200 但返回 HTML 时可能是 WAF 验证页，脚本会报告失败。
 - 令牌不会写入仓库或输出到正常日志。仍会按平台配置通过浏览器获取 WAF cookies。
@@ -258,6 +258,7 @@ AnyRouter 新接口说明：
 - `domain` (必需)：服务商的域名
 - `login_path` (可选)：登录页面路径，默认为 `/login`（仅在 `bypass_method` 为 `"waf_cookies"` 时使用）
 - `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`
+- `logged_in_path` (可选)：用于登录验证的页面路径，通用默认 `/console`，内置 AnyRouter 为 `/dashboard/overview`
 - `user_info_path` (可选)：用户信息 API 路径，默认为 `/api/user/self`
 - `api_user_key` (可选)：API 用户标识请求头名称，默认为 `new-api-user`
 - `bypass_method` (可选)：WAF 绕过方法
@@ -284,7 +285,7 @@ AnyRouter 新接口说明：
 
 - `anyrouter`：
   - `bypass_method: "waf_cookies"`（需要先获取 WAF cookies，然后执行签到）
-  - `sign_in_path: "/api/user/sign_in"`
+  - `sign_in_path: "/api/user/checkin"`
 - `agentrouter`：
   - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
   - `sign_in_path: null`（查询用户信息时自动签到）
