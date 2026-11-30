@@ -89,6 +89,12 @@ async def test_auth_observer_starts_before_navigation_and_avoids_relogin(monkeyp
 	context.new_page = AsyncMock(return_value=page)
 	context.cookies = AsyncMock(return_value=[])
 	context.close = AsyncMock()
+
+	def remove_listener(*args):
+		# CloakBrowser 拒绝在 context.close 后访问 page；必须先移除监听器。
+		assert context.close.await_count == 0
+
+	page.remove_listener.side_effect = remove_listener
 	monkeypatch.setattr(checkin, 'launch_login_context', AsyncMock(return_value=context))
 	monkeypatch.setattr(checkin, 'prepare_browser_page', AsyncMock())
 
@@ -124,3 +130,24 @@ def test_provider_routes_follow_new_anyrouter_and_preserve_legacy_defaults(monke
 		).logged_in_path
 		== '/dashboard/overview'
 	)
+
+
+@pytest.mark.asyncio
+async def test_login_error_removes_observer_before_closing_context(monkeypatch):
+	page = MagicMock()
+	context = MagicMock()
+	context.new_page = AsyncMock(return_value=page)
+	context.close = AsyncMock()
+
+	def remove_listener(*args):
+		assert context.close.await_count == 0
+
+	page.remove_listener.side_effect = remove_listener
+	monkeypatch.setattr(checkin, 'launch_login_context', AsyncMock(return_value=context))
+	monkeypatch.setattr(checkin, 'prepare_browser_page', AsyncMock())
+	monkeypatch.setattr(checkin, 'navigate_login_page', AsyncMock(side_effect=TimeoutError('navigation failed')))
+	monkeypatch.setattr(checkin, 'save_login_screenshot', AsyncMock())
+	provider = AppConfig.load_from_env().providers['anyrouter']
+	assert await checkin.login_with_credentials('test', provider, 'anyrouter', 'test@example.com', 'password') is None
+	page.remove_listener.assert_called_once()
+	context.close.assert_awaited_once()
