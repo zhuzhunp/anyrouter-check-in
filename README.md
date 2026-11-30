@@ -32,8 +32,9 @@
 
 对于每个需要签到的账号，你需要获取：(可借助 [在线 Secrets 配置生成器](https://millylee.github.io/anyrouter-check-in/))
 
-1. **Cookies**: 用于身份验证
-2. **API User**: 用于请求头的 new-api-user 参数（自己配置其它平台时该值需要注意匹配）
+1. **邮箱/用户名与密码**：推荐方式，浏览器登录后自动获取 cookies、用户标识与 Bearer 令牌
+2. 或 **access_token**：从已登录请求头 `Authorization: Bearer ...` 获取，适合临时调试
+3. 旧平台仍可使用 **Cookies** 与 **API User**（请求头 `new-api-user`）
 
 #### 获取 Cookies：
 
@@ -80,7 +81,8 @@
 
 **字段说明**：
 
-- `email` + `password`：推荐的浏览器登录方式，登录成功后会自动获取 cookies 与用户标识
+- `email` + `password`：推荐的浏览器登录方式，登录成功后自动获取 cookies、用户标识，以及已验证 `/api/user/self` 请求中的 Bearer 令牌
+- `access_token`：可选，直接使用浏览器抓包得到的访问令牌；可带或不带 `Bearer ` 前缀，无需 `api_user`，可搭配 `cookies`。同时配置邮箱密码时优先使用本次浏览器登录认证，不回退到旧令牌
 - `cookies`：兼容旧版的 session cookies 登录方式
 - `api_user`：session cookies 登录时用于请求头的 new-api-user 参数；邮箱密码登录可省略
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
@@ -92,7 +94,30 @@
 - 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
 - `anyrouter` 与 `agentrouter` 配置已内置，无需填写
 
-如果使用 session cookies 登录，接下来获取 cookies 与 api_user 的值。
+AnyRouter 新接口说明：
+
+- 签到使用 `POST /api/user/checkin`，不需要请求体。
+- `GET /api/user/checkin?month=YYYY-MM` 是月度记录查询，不能替代 POST 签到；签到脚本无需固定月份。
+- 新版 Bearer 认证无法仅靠旧 session cookies 和 `new-api-user` 替代。建议定时任务使用邮箱密码，让站点在浏览器内处理登录与令牌更新。
+- 抓包访问令牌可能很快过期。例如 2026-11-30 提供的示例令牌有效期为 15 分钟，不能据此假设所有令牌均有相同有效期。
+- 401/403 需要重新登录获取有效认证。HTTP 200 但返回 HTML 时可能是 WAF 验证页，脚本会报告失败。
+- 令牌不会写入仓库或输出到正常日志。仍会按平台配置通过浏览器获取 WAF cookies。
+
+临时令牌配置（填写到 `production` 环境的 `ANYROUTER_ACCOUNTS` Secret）：
+
+```json
+[
+  {
+    "name": "临时测试账号",
+    "provider": "anyrouter",
+    "access_token": "替换为刚获取的访问令牌"
+  }
+]
+```
+
+如果自定义 `PROVIDERS` Secret 中覆盖了 AnyRouter 的 `sign_in_path`，也要改为 `/api/user/checkin`，或删除这个覆盖项。
+
+如果使用旧平台的 session cookies 登录，接下来获取 cookies 与 api_user 的值。
 
 通过 F12 工具，切到 Application 面板，拿到 session 的值，最好重新登录下，该值 1 个月有效期，但有可能提前失效，失效后报 401 错误，到时请再重新获取。
 
@@ -126,10 +151,10 @@
 
 ## 注意事项
 
-- 请确保每个账号的 cookies 和 API User 都是正确的
+- 请确保邮箱密码或访问令牌有效；旧平台的 cookies 登录还需要正确的 API User
 - 可以在 Actions 页面查看详细的运行日志
 - 支持部分账号失败，只要有账号成功签到，整个任务就不会失败
-- 报 401 错误，请重新获取 cookies，理论 1 个月失效，但有 Bug，详见 [#6](https://github.com/millylee/anyrouter-check-in/issues/6)
+- 新版 Bearer 认证报 401/403 时请重新登录获取访问令牌；旧平台 cookies 失效问题详见 [#6](https://github.com/millylee/anyrouter-check-in/issues/6)
 - 请求 200，但出现 Error 1040（08004）：Too many connections，官方数据库问题，目前已修复，但遇到几次了，详见 [#7](https://github.com/millylee/anyrouter-check-in/issues/7)
 
 ## 配置示例
